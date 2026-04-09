@@ -1,0 +1,775 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Robot Dashboard</title>
+  <script src="https://cdn.jsdelivr.net/npm/roslib@1/build/roslib.min.js"></script>
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #1a1a2e; color: #e0e0e0; overflow: hidden; height: 100vh; }
+
+    /* Top Bar */
+    .top-bar {
+      height: 48px; background: #16213e; display: flex; align-items: center;
+      padding: 0 20px; gap: 24px; border-bottom: 1px solid #0f3460; font-size: 14px;
+    }
+    .top-bar .robot-name { font-weight: 700; font-size: 16px; color: #fff; margin-right: 8px; }
+    .status-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+    .status-dot.connected { background: #00e676; box-shadow: 0 0 6px #00e676; }
+    .status-dot.disconnected { background: #ff1744; box-shadow: 0 0 6px #ff1744; }
+    .top-bar .item { display: flex; align-items: center; gap: 6px; }
+    .top-bar .label { color: #8899aa; font-size: 12px; text-transform: uppercase; }
+    .top-bar .value { color: #e0e0e0; font-weight: 600; }
+    .battery-low { color: #ff1744 !important; }
+    .battery-mid { color: #ffab00 !important; }
+    .battery-ok { color: #00e676 !important; }
+
+    /* Main Layout */
+    .main-content { display: flex; height: calc(100vh - 48px); }
+    .panel { position: relative; overflow: hidden; border-right: 1px solid #0f3460; }
+    .panel-left { width: 40%; }
+    .panel-middle { width: 30%; display: flex; flex-direction: column; }
+    .panel-right { width: 30%; display: flex; flex-direction: column; border-right: none; }
+
+    /* Panel Headers */
+    .panel-header {
+      height: 28px; background: #0f3460; display: flex; align-items: center;
+      padding: 0 12px; font-size: 11px; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 1px; color: #8899aa; flex-shrink: 0;
+    }
+
+    /* Canvas */
+    .canvas-wrap { flex: 1; position: relative; overflow: hidden; background: #111; }
+    .canvas-wrap canvas { display: block; width: 100%; height: 100%; }
+
+    /* Anomaly Banner */
+    .anomaly-banner {
+      position: absolute; top: 0; left: 0; right: 0; padding: 6px 12px;
+      background: rgba(211, 47, 47, 0.92); color: #fff; font-weight: 700;
+      font-size: 13px; text-align: center; z-index: 5; letter-spacing: 1px;
+    }
+
+    /* Image Panels */
+    .image-panel { flex: 1; display: flex; flex-direction: column; }
+    .image-panel + .image-panel { border-top: 1px solid #0f3460; }
+
+    /* Chat */
+    .chat-messages {
+      flex: 1; overflow-y: auto; padding: 12px; display: flex;
+      flex-direction: column; gap: 8px;
+    }
+    .chat-messages::-webkit-scrollbar { width: 6px; }
+    .chat-messages::-webkit-scrollbar-thumb { background: #0f3460; border-radius: 3px; }
+    .chat-bubble {
+      max-width: 80%; padding: 8px 12px; border-radius: 12px;
+      font-size: 13px; line-height: 1.4; word-wrap: break-word;
+    }
+    .chat-bubble.user {
+      align-self: flex-end; background: #1565c0; color: #fff;
+      border-bottom-right-radius: 4px;
+    }
+    .chat-bubble.assistant {
+      align-self: flex-start; background: #333; color: #e0e0e0;
+      border-bottom-left-radius: 4px;
+    }
+    .chat-bubble.system {
+      align-self: center; background: #4a1a1a; color: #ff8a80;
+      border-radius: 8px; border: 1px solid #ff5252; font-size: 12px;
+      text-align: center; max-width: 95%;
+    }
+    .chat-bubble .action-tag {
+      display: inline-block; margin-top: 4px; padding: 2px 6px;
+      background: rgba(255,255,255,0.1); border-radius: 4px;
+      font-size: 11px; color: #aaa;
+    }
+    .chat-bubble .timestamp {
+      font-size: 10px; color: rgba(255,255,255,0.4); margin-top: 4px;
+    }
+    .chat-input-bar {
+      display: flex; padding: 8px; gap: 8px; border-top: 1px solid #0f3460;
+      background: #16213e; flex-shrink: 0;
+    }
+    .chat-input-bar input {
+      flex: 1; background: #1a1a2e; border: 1px solid #0f3460; border-radius: 6px;
+      padding: 8px 12px; color: #e0e0e0; font-size: 13px; outline: none;
+    }
+    .chat-input-bar input:focus { border-color: #1565c0; }
+    .chat-input-bar input::placeholder { color: #556; }
+    .chat-input-bar button {
+      background: #1565c0; color: #fff; border: none; border-radius: 6px;
+      padding: 8px 16px; font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    .chat-input-bar button:hover { background: #1976d2; }
+    .chat-input-bar button:disabled { background: #333; cursor: not-allowed; }
+    .chat-empty { color: #556; font-style: italic; text-align: center; margin-top: 40px; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="text/babel">
+    const { useState, useEffect, useRef, useCallback } = React;
+
+    /* ── Helpers ── */
+    function quaternionToYaw(q) {
+      return Math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z));
+    }
+
+    function drawPlaceholder(canvas, text) {
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#111';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#556';
+      ctx.font = 'italic 16px "Segoe UI", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, canvas.width / 2, canvas.height / 2);
+    }
+
+    function decodeROSImage(msg, canvas, offscreenRef) {
+      const ctx = canvas.getContext('2d');
+      const { width, height, encoding, step, data } = msg;
+      if (!width || !height || !data) return;
+
+      const raw = atob(data);
+      const bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+
+      // Reuse offscreen canvas — always sized to msg.width, never msg.step
+      let osc = offscreenRef.current;
+      if (!osc || osc.width !== width || osc.height !== height) {
+        osc = document.createElement('canvas');
+        osc.width = width;
+        osc.height = height;
+        offscreenRef.current = osc;
+      }
+      const octx = osc.getContext('2d');
+      const imgData = octx.createImageData(width, height);
+      const px = imgData.data;
+
+      const isBGR = encoding === 'bgr8';
+      const channels = (encoding === 'rgba8' || encoding === 'bgra8') ? 4 : 3;
+      // step is total bytes per row (may include padding beyond width*channels)
+      const rowStride = step || width * channels;
+
+      for (let y = 0; y < height; y++) {
+        // Use step to find each row start, but only read width*channels bytes
+        const rowStart = y * rowStride;
+        for (let x = 0; x < width; x++) {
+          const si = rowStart + x * channels;
+          const di = (y * width + x) * 4;
+          if (isBGR) {
+            px[di] = bytes[si + 2]; px[di + 1] = bytes[si + 1]; px[di + 2] = bytes[si]; px[di + 3] = 255;
+          } else if (encoding === 'bgra8') {
+            px[di] = bytes[si + 2]; px[di + 1] = bytes[si + 1]; px[di + 2] = bytes[si]; px[di + 3] = bytes[si + 3];
+          } else if (channels === 4) {
+            px[di] = bytes[si]; px[di + 1] = bytes[si + 1]; px[di + 2] = bytes[si + 2]; px[di + 3] = bytes[si + 3];
+          } else {
+            px[di] = bytes[si]; px[di + 1] = bytes[si + 1]; px[di + 2] = bytes[si + 2]; px[di + 3] = 255;
+          }
+        }
+        // Any padding bytes between rowStart + width*channels and rowStart + rowStride are skipped
+      }
+      octx.putImageData(imgData, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(osc, 0, 0, canvas.width, canvas.height);
+    }
+
+    /* ── useCanvasResize hook ── */
+    function useCanvasResize(canvasRef, dirtyRef) {
+      useEffect(() => {
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const parent = canvas.parentElement;
+        const ro = new ResizeObserver(() => {
+          canvas.width = parent.clientWidth;
+          canvas.height = parent.clientHeight;
+          if (dirtyRef) dirtyRef.current = true;
+        });
+        ro.observe(parent);
+        canvas.width = parent.clientWidth;
+        canvas.height = parent.clientHeight;
+        return () => ro.disconnect();
+      }, []);
+    }
+
+    /* ── TopBar ── */
+    function TopBar({ connected, robotState, manualMode, onToggleManual }) {
+      const bat = robotState?.battery_pct;
+      const pos = robotState?.pos;
+      const batClass = bat == null ? '' : bat > 50 ? 'battery-ok' : bat > 20 ? 'battery-mid' : 'battery-low';
+      return (
+        <div className="top-bar">
+          <span className="robot-name">Inspection Robot</span>
+          <div className="item">
+            <span className={`status-dot ${connected ? 'connected' : 'disconnected'}`} />
+            <span className="value">{connected ? 'Connected' : 'Disconnected'}</span>
+          </div>
+          <div className="item">
+            <span className="label">Battery</span>
+            <span className={`value ${batClass}`}>{bat != null ? `${bat}%` : '--'}</span>
+          </div>
+          <div className="item">
+            <span className="label">Position</span>
+            <span className="value">
+              {pos ? `(${Number(pos.x).toFixed(2)}, ${Number(pos.y).toFixed(2)})` : '(--, --)'}
+            </span>
+          </div>
+          <div className="item">
+            <span className="label">Status</span>
+            <span className="value">{robotState?.status || '--'}</span>
+          </div>
+          <div className="item">
+            <button
+              onClick={onToggleManual}
+              disabled={!connected}
+              style={{
+                background: manualMode ? '#e53935' : '#1565c0',
+                color: '#fff', border: 'none', borderRadius: '6px',
+                padding: '4px 12px', fontSize: '12px', fontWeight: 600,
+                cursor: connected ? 'pointer' : 'not-allowed',
+              }}
+            >{manualMode ? 'Manual (WASD)' : 'Auto'}</button>
+          </div>
+        </div>
+      );
+    }
+
+    /* ── KeyboardControl — WASD driving when manual mode is active ── */
+    function KeyboardControl({ ros, connected, active }) {
+      const keysRef = useRef(new Set());
+      const intervalRef = useRef(null);
+      const chatFocusRef = useRef(false);
+
+      useEffect(() => {
+        if (!ros || !connected || !active) {
+          if (intervalRef.current) { clearInterval(intervalRef.current); intervalRef.current = null; }
+          return;
+        }
+
+        const vel = new ROSLIB.Topic({ ros, name: '/robot/controller/cmd_vel', messageType: 'geometry_msgs/Twist' });
+
+        // Track chat input focus to disable keys while typing
+        const chatInput = document.querySelector('.chat-input-bar input');
+        const onFocus = () => { chatFocusRef.current = true; };
+        const onBlur = () => { chatFocusRef.current = false; };
+        if (chatInput) { chatInput.addEventListener('focus', onFocus); chatInput.addEventListener('blur', onBlur); }
+
+        const onKeyDown = (e) => {
+          if (chatFocusRef.current) return;
+          if (['w','a','s','d','ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(e.key)) {
+            e.preventDefault();
+            keysRef.current.add(e.key);
+          }
+        };
+        const onKeyUp = (e) => { keysRef.current.delete(e.key); };
+
+        window.addEventListener('keydown', onKeyDown);
+        window.addEventListener('keyup', onKeyUp);
+
+        intervalRef.current = setInterval(() => {
+          const keys = keysRef.current;
+          let lx = 0, az = 0;
+          if (keys.has('w') || keys.has('ArrowUp')) lx = 0.15;
+          if (keys.has('s') || keys.has('ArrowDown')) lx = -0.15;
+          if (keys.has('a') || keys.has('ArrowLeft')) az = 0.5;
+          if (keys.has('d') || keys.has('ArrowRight')) az = -0.5;
+          if (keys.has(' ')) { lx = 0; az = 0; }
+
+          vel.publish(new ROSLIB.Message({
+            linear: { x: lx, y: 0, z: 0 },
+            angular: { x: 0, y: 0, z: az },
+          }));
+        }, 100);
+
+        return () => {
+          window.removeEventListener('keydown', onKeyDown);
+          window.removeEventListener('keyup', onKeyUp);
+          if (chatInput) { chatInput.removeEventListener('focus', onFocus); chatInput.removeEventListener('blur', onBlur); }
+          if (intervalRef.current) { clearInterval(intervalRef.current); intervalRef.current = null; }
+          // Send stop on cleanup
+          vel.publish(new ROSLIB.Message({ linear: {x:0,y:0,z:0}, angular: {x:0,y:0,z:0} }));
+        };
+      }, [ros, connected, active]);
+
+      return null; // No visual — just keyboard listener
+    }
+
+    /* ── MapPanel ── */
+    function MapPanel({ ros, connected }) {
+      const canvasRef = useRef(null);
+      const mapRef = useRef(null);
+      const poseRef = useRef(null);
+      const dirtyRef = useRef(true);
+      const hasDataRef = useRef(false);
+      const offscreenRef = useRef(null);
+      const animRef = useRef(null);
+
+      useCanvasResize(canvasRef, dirtyRef);
+
+      // Subscribe to /map and /amcl_pose
+      useEffect(() => {
+        if (!ros || !connected) return;
+        const mapTopic = new ROSLIB.Topic({ ros, name: '/map', messageType: 'nav_msgs/OccupancyGrid', throttle_rate: 1000 });
+        const poseTopic = new ROSLIB.Topic({ ros, name: '/amcl_pose', messageType: 'geometry_msgs/PoseWithCovarianceStamped' });
+
+        mapTopic.subscribe(msg => { mapRef.current = msg; hasDataRef.current = true; dirtyRef.current = true; });
+        poseTopic.subscribe(msg => { poseRef.current = msg.pose.pose; dirtyRef.current = true; });
+
+        return () => { mapTopic.unsubscribe(); poseTopic.unsubscribe(); };
+      }, [ros, connected]);
+
+      // Render loop
+      useEffect(() => {
+        function render() {
+          animRef.current = requestAnimationFrame(render);
+          if (!dirtyRef.current) return;
+          dirtyRef.current = false;
+          const canvas = canvasRef.current;
+          if (!canvas) return;
+          const ctx = canvas.getContext('2d');
+
+          if (!hasDataRef.current) { drawPlaceholder(canvas, 'Waiting for map...'); return; }
+
+          const map = mapRef.current;
+          if (!map) return;
+          const { info, data } = map;
+          const gw = info.width, gh = info.height, res = info.resolution;
+          const ox = info.origin.position.x, oy = info.origin.position.y;
+
+          // Reuse offscreen
+          let osc = offscreenRef.current;
+          if (!osc || osc.width !== gw || osc.height !== gh) {
+            osc = document.createElement('canvas');
+            osc.width = gw; osc.height = gh;
+            offscreenRef.current = osc;
+          }
+          const octx = osc.getContext('2d');
+          const imgData = octx.createImageData(gw, gh);
+          const px = imgData.data;
+
+          for (let y = 0; y < gh; y++) {
+            for (let x = 0; x < gw; x++) {
+              const val = data[y * gw + x];
+              // Flip Y: ROS row 0 is bottom, canvas row 0 is top
+              const di = ((gh - 1 - y) * gw + x) * 4;
+              let r, g, b;
+              if (val === -1) { r = 80; g = 80; b = 80; }
+              else if (val === 0) { r = 240; g = 240; b = 240; }
+              else { r = 0; g = 0; b = 0; }
+              px[di] = r; px[di+1] = g; px[di+2] = b; px[di+3] = 255;
+            }
+          }
+          octx.putImageData(imgData, 0, 0);
+
+          // Scale to fit canvas
+          const scaleX = canvas.width / gw, scaleY = canvas.height / gh;
+          const scale = Math.min(scaleX, scaleY);
+          const dw = gw * scale, dh = gh * scale;
+          const offX = (canvas.width - dw) / 2, offY = (canvas.height - dh) / 2;
+
+          ctx.fillStyle = '#111';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(osc, 0, 0, gw, gh, offX, offY, dw, dh);
+
+          // Draw robot pose
+          const pose = poseRef.current;
+          if (pose) {
+            const px2 = ((pose.position.x - ox) / res) * scale + offX;
+            const py2 = canvas.height - (((pose.position.y - oy) / res) * scale + offY) - (canvas.height - dh - offY) ;
+            // Correct Y: map pixel row from bottom
+            const mapPxY = (pose.position.y - oy) / res;
+            const canvasPxY = offY + (gh - mapPxY) * scale;
+            const canvasPxX = offX + ((pose.position.x - ox) / res) * scale;
+            const yaw = quaternionToYaw(pose.orientation);
+
+            ctx.save();
+            ctx.translate(canvasPxX, canvasPxY);
+            ctx.rotate(-yaw);
+            ctx.fillStyle = '#2196f3';
+            ctx.beginPath();
+            ctx.moveTo(12, 0);
+            ctx.lineTo(-8, -7);
+            ctx.lineTo(-4, 0);
+            ctx.lineTo(-8, 7);
+            ctx.closePath();
+            ctx.fill();
+            ctx.strokeStyle = '#fff';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+        animRef.current = requestAnimationFrame(render);
+        return () => cancelAnimationFrame(animRef.current);
+      }, []);
+
+      return (
+        <div className="panel panel-left">
+          <div className="panel-header">SLAM Map</div>
+          <div className="canvas-wrap"><canvas ref={canvasRef} /></div>
+        </div>
+      );
+    }
+
+    /* ── YUV422 to RGB conversion helper ── */
+    function decodeYUYV(bytes, width, height, step, imgData) {
+      const px = imgData.data;
+      const rowStride = step || width * 2;
+      for (let y = 0; y < height; y++) {
+        const rowStart = y * rowStride;
+        for (let x = 0; x < width; x += 2) {
+          const si = rowStart + x * 2;
+          const y0 = bytes[si], u = bytes[si + 1], y1 = bytes[si + 2], v = bytes[si + 3];
+          const c0 = y0 - 16, c1 = y1 - 16, d = u - 128, e = v - 128;
+          const di0 = (y * width + x) * 4;
+          const di1 = di0 + 4;
+          // ITU-R BT.601 conversion
+          px[di0]     = Math.max(0, Math.min(255, (298 * c0 + 409 * e + 128) >> 8));
+          px[di0 + 1] = Math.max(0, Math.min(255, (298 * c0 - 100 * d - 208 * e + 128) >> 8));
+          px[di0 + 2] = Math.max(0, Math.min(255, (298 * c0 + 516 * d + 128) >> 8));
+          px[di0 + 3] = 255;
+          if (x + 1 < width) {
+            px[di1]     = Math.max(0, Math.min(255, (298 * c1 + 409 * e + 128) >> 8));
+            px[di1 + 1] = Math.max(0, Math.min(255, (298 * c1 - 100 * d - 208 * e + 128) >> 8));
+            px[di1 + 2] = Math.max(0, Math.min(255, (298 * c1 + 516 * d + 128) >> 8));
+            px[di1 + 3] = 255;
+          }
+        }
+      }
+    }
+
+    /* ── RawImageCanvas (handles yuv422_yuy2, rgb8, bgr8 raw topics + YOLO overlay) ── */
+    function RawImageCanvas({ ros, connected, topicName, throttleRate, placeholder, children }) {
+      const canvasRef = useRef(null);
+      const dirtyRef = useRef(true);
+      const hasDataRef = useRef(false);
+      const dataRef = useRef(null);
+      const offscreenRef = useRef(null);
+      const animRef = useRef(null);
+      const detectionsRef = useRef(null);
+
+      useCanvasResize(canvasRef, dirtyRef);
+
+      useEffect(() => {
+        if (!ros || !connected) return;
+        const topic = new ROSLIB.Topic({ ros, name: topicName, messageType: 'sensor_msgs/Image', throttle_rate: throttleRate || 333 });
+        topic.subscribe(msg => { dataRef.current = msg; hasDataRef.current = true; dirtyRef.current = true; });
+
+        // YOLO detections overlay
+        const yoloTopic = new ROSLIB.Topic({ ros, name: '/yolo/detections', messageType: 'std_msgs/String', throttle_rate: 300 });
+        yoloTopic.subscribe(msg => {
+          try { detectionsRef.current = JSON.parse(msg.data); } catch {}
+          dirtyRef.current = true;
+        });
+
+        return () => { topic.unsubscribe(); yoloTopic.unsubscribe(); };
+      }, [ros, connected, topicName]);
+
+      useEffect(() => {
+        function render() {
+          animRef.current = requestAnimationFrame(render);
+          if (!dirtyRef.current) return;
+          dirtyRef.current = false;
+          const canvas = canvasRef.current;
+          if (!canvas) return;
+          if (!hasDataRef.current) { drawPlaceholder(canvas, placeholder); return; }
+          const msg = dataRef.current;
+          if (!msg || !msg.data) return;
+
+          const { width, height, encoding, step } = msg;
+          const raw = atob(msg.data);
+          const bytes = new Uint8Array(raw.length);
+          for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+
+          let osc = offscreenRef.current;
+          if (!osc || osc.width !== width || osc.height !== height) {
+            osc = document.createElement('canvas');
+            osc.width = width;
+            osc.height = height;
+            offscreenRef.current = osc;
+          }
+          const octx = osc.getContext('2d');
+          const imgData = octx.createImageData(width, height);
+
+          if (encoding === 'yuv422_yuy2' || encoding === 'yuyv') {
+            decodeYUYV(bytes, width, height, step, imgData);
+          } else {
+            // Fall back to generic rgb8/bgr8 decoding
+            const px = imgData.data;
+            const isBGR = encoding === 'bgr8';
+            const channels = (encoding === 'rgba8' || encoding === 'bgra8') ? 4 : 3;
+            const rowStride = step || width * channels;
+            for (let y = 0; y < height; y++) {
+              const rowStart = y * rowStride;
+              for (let x = 0; x < width; x++) {
+                const si = rowStart + x * channels;
+                const di = (y * width + x) * 4;
+                if (isBGR) {
+                  px[di] = bytes[si+2]; px[di+1] = bytes[si+1]; px[di+2] = bytes[si]; px[di+3] = 255;
+                } else {
+                  px[di] = bytes[si]; px[di+1] = bytes[si+1]; px[di+2] = bytes[si+2]; px[di+3] = 255;
+                }
+              }
+            }
+          }
+
+          octx.putImageData(imgData, 0, 0);
+          const ctx = canvas.getContext('2d');
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(osc, 0, 0, canvas.width, canvas.height);
+
+          // Draw YOLO bounding boxes
+          const dets = detectionsRef.current;
+          if (dets && dets.detections && dets.detections.length > 0) {
+            const sx = canvas.width / (dets.frame_w || 640);
+            const sy = canvas.height / (dets.frame_h || 480);
+            ctx.lineWidth = 2;
+            ctx.font = 'bold 13px monospace';
+            for (const det of dets.detections) {
+              const [x1, y1, x2, y2] = det.bbox;
+              const bx = x1 * sx, by = y1 * sy, bw = (x2 - x1) * sx, bh = (y2 - y1) * sy;
+              ctx.strokeStyle = '#00ff00';
+              ctx.strokeRect(bx, by, bw, bh);
+              const label = `${det.label} ${(det.confidence * 100).toFixed(0)}%`;
+              const tw = ctx.measureText(label).width;
+              ctx.fillStyle = 'rgba(0,0,0,0.65)';
+              ctx.fillRect(bx, by - 18, tw + 8, 18);
+              ctx.fillStyle = '#00ff00';
+              ctx.fillText(label, bx + 4, by - 4);
+            }
+          }
+        }
+        animRef.current = requestAnimationFrame(render);
+        return () => cancelAnimationFrame(animRef.current);
+      }, []);
+
+      return (
+        <div className="canvas-wrap">
+          <canvas ref={canvasRef} />
+          {children}
+        </div>
+      );
+    }
+
+    /* ── ImageCanvas (for raw sensor_msgs/Image topics) ── */
+    function ImageCanvas({ ros, connected, topicName, messageType, placeholder, children }) {
+      const canvasRef = useRef(null);
+      const dirtyRef = useRef(true);
+      const hasDataRef = useRef(false);
+      const dataRef = useRef(null);
+      const offscreenRef = useRef(null);
+      const animRef = useRef(null);
+
+      useCanvasResize(canvasRef, dirtyRef);
+
+      useEffect(() => {
+        if (!ros || !connected) return;
+        const topic = new ROSLIB.Topic({ ros, name: topicName, messageType, throttle_rate: 200 });
+        topic.subscribe(msg => { dataRef.current = msg; hasDataRef.current = true; dirtyRef.current = true; });
+        return () => topic.unsubscribe();
+      }, [ros, connected, topicName]);
+
+      useEffect(() => {
+        function render() {
+          animRef.current = requestAnimationFrame(render);
+          if (!dirtyRef.current) return;
+          dirtyRef.current = false;
+          const canvas = canvasRef.current;
+          if (!canvas) return;
+          if (!hasDataRef.current) { drawPlaceholder(canvas, placeholder); return; }
+          const msg = dataRef.current;
+          if (msg) decodeROSImage(msg, canvas, offscreenRef);
+        }
+        animRef.current = requestAnimationFrame(render);
+        return () => cancelAnimationFrame(animRef.current);
+      }, []);
+
+      return (
+        <div className="canvas-wrap">
+          <canvas ref={canvasRef} />
+          {children}
+        </div>
+      );
+    }
+
+    /* ── ImagePanels (middle column) ── */
+    function ImagePanels({ ros, connected }) {
+      const [hotspots, setHotspots] = useState(null);
+
+      useEffect(() => {
+        if (!ros || !connected) return;
+        const topic = new ROSLIB.Topic({ ros, name: '/thermal/hotspots', messageType: 'std_msgs/String' });
+        topic.subscribe(msg => {
+          try {
+            const parsed = JSON.parse(msg.data);
+            setHotspots(parsed);
+          } catch {}
+        });
+        return () => topic.unsubscribe();
+      }, [ros, connected]);
+
+      const hotspotList = Array.isArray(hotspots) ? hotspots : (hotspots?.hotspots || []);
+      const hasAnomaly = hotspotList.length > 0;
+      const peakTemp = hasAnomaly
+        ? Math.max(...hotspotList.map(h => h.temperature || h.temp || 0)).toFixed(1)
+        : null;
+
+      return (
+        <div className="panel panel-middle">
+          <div className="image-panel">
+            <div className="panel-header">RGB Camera</div>
+            <RawImageCanvas
+              ros={ros} connected={connected}
+              topicName="/ascamera/camera_publisher/rgb0/image"
+              throttleRate={333}
+              placeholder="No camera feed"
+            />
+          </div>
+          <div className="image-panel">
+            <div className="panel-header">Thermal View</div>
+            <ImageCanvas
+              ros={ros} connected={connected}
+              topicName="/thermal/image_colour"
+              messageType="sensor_msgs/Image"
+              placeholder="No thermal feed"
+            >
+              {hasAnomaly && (
+                <div className="anomaly-banner">
+                  ANOMALY DETECTED &mdash; Peak: {peakTemp}&deg;C
+                </div>
+              )}
+            </ImageCanvas>
+          </div>
+        </div>
+      );
+    }
+
+    /* ── ChatPanel ── */
+    function ChatPanel({ ros, connected }) {
+      const [history, setHistory] = useState([]);
+      const [input, setInput] = useState('');
+      const messagesRef = useRef(null);
+
+      useEffect(() => {
+        if (!ros || !connected) return;
+        const topic = new ROSLIB.Topic({ ros, name: '/chat_history', messageType: 'std_msgs/String' });
+        topic.subscribe(msg => {
+          try { setHistory(JSON.parse(msg.data)); } catch {}
+        });
+
+        return () => { topic.unsubscribe(); };
+      }, [ros, connected]);
+
+      // Auto-scroll
+      useEffect(() => {
+        const el = messagesRef.current;
+        if (el) el.scrollTop = el.scrollHeight;
+      }, [history]);
+
+      const send = useCallback(() => {
+        const text = input.trim();
+        if (!text || !ros || !connected) return;
+        const topic = new ROSLIB.Topic({ ros, name: '/chat_input_request', messageType: 'std_msgs/String' });
+        topic.publish(new ROSLIB.Message({ data: text }));
+        setInput('');
+      }, [input, ros, connected]);
+
+      const onKey = useCallback(e => { if (e.key === 'Enter') send(); }, [send]);
+
+      function formatTime(ts) {
+        if (!ts) return '';
+        const d = new Date(ts * 1000);
+        return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      }
+
+      return (
+        <div className="panel panel-right">
+          <div className="panel-header">Chat</div>
+          <div className="chat-messages" ref={messagesRef}>
+            {history.length === 0 && <div className="chat-empty">No messages yet. Start a conversation.</div>}
+            {history.map((msg, i) => (
+              <div key={i} className={`chat-bubble ${msg.role}`}>
+                <div>{msg.content}</div>
+                {msg.action && <div className="action-tag">Action: {msg.action}</div>}
+                <div className="timestamp">{formatTime(msg.timestamp)}</div>
+              </div>
+            ))}
+          </div>
+          <div className="chat-input-bar">
+            <input
+              value={input} onChange={e => setInput(e.target.value)}
+              onKeyDown={onKey} placeholder={connected ? 'Ask the robot...' : 'Disconnected'}
+              disabled={!connected}
+            />
+            <button onClick={send} disabled={!connected || !input.trim()}>Send</button>
+          </div>
+        </div>
+      );
+    }
+
+    /* ── App ── */
+    function App() {
+      const rosRef = useRef(null);
+      const [connected, setConnected] = useState(false);
+      const [robotState, setRobotState] = useState(null);
+      const [manualMode, setManualMode] = useState(false);
+
+      const toggleManual = useCallback(() => {
+        setManualMode(prev => {
+          const ros = rosRef.current;
+          if (ros && connected) {
+            const cmd = new ROSLIB.Topic({ ros, name: '/explorer/command', messageType: 'std_msgs/String' });
+            cmd.publish(new ROSLIB.Message({ data: JSON.stringify({ command: prev ? 'start' : 'stop' }) }));
+          }
+          return !prev;
+        });
+      }, [connected]);
+
+      useEffect(() => {
+        const ros = new ROSLIB.Ros();
+        rosRef.current = ros;
+
+        ros.on('connection', () => setConnected(true));
+        ros.on('close', () => {
+          setConnected(false);
+          setTimeout(() => { try { ros.connect('ws://172.20.10.2:9090'); } catch {} }, 3000);
+        });
+        ros.on('error', () => {});
+
+        ros.connect('ws://172.20.10.2:9090');
+        return () => { try { ros.close(); } catch {} };
+      }, []);
+
+      // Subscribe to /robot_state
+      useEffect(() => {
+        const ros = rosRef.current;
+        if (!ros || !connected) return;
+        const topic = new ROSLIB.Topic({ ros, name: '/robot_state', messageType: 'std_msgs/String' });
+        topic.subscribe(msg => {
+          try { setRobotState(JSON.parse(msg.data)); } catch {}
+        });
+        return () => topic.unsubscribe();
+      }, [connected]);
+
+      return (
+        <div>
+          <TopBar connected={connected} robotState={robotState} manualMode={manualMode} onToggleManual={toggleManual} />
+          <KeyboardControl ros={rosRef.current} connected={connected} active={manualMode} />
+          <div className="main-content">
+            <MapPanel ros={rosRef.current} connected={connected} />
+            <ImagePanels ros={rosRef.current} connected={connected} />
+            <ChatPanel ros={rosRef.current} connected={connected} />
+          </div>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+  </script>
+</body>
+</html>

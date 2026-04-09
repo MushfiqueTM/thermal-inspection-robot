@@ -1,0 +1,8 @@
+gemini_model: gemini-2.5-flash
+yolo_model: yolo11s.pt
+max_tokens: 1024
+temperature: 0.3
+command_rate_limit_sec: 2
+map_bounds: 20.0
+rosbridge_url: ws://172.20.10.2:9090
+rosbridge_port: 9090
