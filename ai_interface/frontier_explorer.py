@@ -336,42 +336,45 @@ class FrontierExplorer:
         # Wait for robot to be fully stationary before scanning
         time.sleep(1)
 
-        # YOLO scan — try twice in case first attempt times out
-        detections = []
-        for attempt in range(2):
-            scan_topic = roslibpy.Topic(self.client, "/yolo/scan_request", "std_msgs/String")
-            result_topic = roslibpy.Topic(self.client, "/yolo/scan_result", "std_msgs/String")
-            scan_result = {"done": False, "detections": []}
+        # Capture RGB frame for Gemini Vision analysis
+        import base64
+        frame_data = {"done": False, "b64": None}
+        img_topic = roslibpy.Topic(self.client,
+            "/ascamera/camera_publisher/rgb0/image_compressed",
+            "sensor_msgs/CompressedImage")
 
-            def on_result(msg):
-                try:
-                    data = json.loads(msg.get("data", "{}"))
-                    if data.get("scan"):
-                        scan_result["detections"] = data.get("detections", [])
-                        scan_result["done"] = True
-                except Exception:
-                    pass
+        def on_frame(msg):
+            frame_data["b64"] = msg.get("data", "")
+            frame_data["done"] = True
 
-            result_topic.subscribe(on_result)
-            time.sleep(0.2)  # let subscription establish
-            scan_topic.publish(roslibpy.Message({"data": "scan"}))
-
-            for _ in range(40):  # wait up to 4 seconds
-                if scan_result["done"]:
-                    break
-                time.sleep(0.1)
-            result_topic.unsubscribe()
-
-            detections = scan_result["detections"]
-            if detections:
+        img_topic.subscribe(on_frame)
+        for _ in range(30):
+            if frame_data["done"]:
                 break
-            print(f"[INVESTIGATE] YOLO scan attempt {attempt+1} — no results, retrying")
-            time.sleep(1)
-        if detections:
-            labels = [f"{d['label']} ({d['confidence']:.0%})" for d in detections[:3]]
-            announcement = f"Found: {', '.join(labels)} at {temp:.1f}°C"
+            time.sleep(0.1)
+        img_topic.unsubscribe()
+
+        # Send to Gemini Vision for intelligent analysis
+        announcement = f"Thermal anomaly at {temp:.1f}°C — could not analyze."
+        if frame_data["b64"]:
+            try:
+                from llm_client import call_llm_vision
+                vision_prompt = (
+                    f"You are a thermal inspection robot. Your thermal camera detected a "
+                    f"heat source at {temp:.1f}°C at this location. "
+                    f"Describe what you see in this image in 1-2 sentences. "
+                    f"Identify the object causing the thermal anomaly if visible. "
+                    f"Be specific and concise."
+                )
+                result = call_llm_vision(vision_prompt, frame_data["b64"])
+                announcement = f"[{temp:.1f}°C] {result}"
+                print(f"[VISION] Gemini analysis: {result}")
+            except Exception as e:
+                print(f"[VISION] Error: {e}")
+                # Fallback to YOLO
+                announcement = self._yolo_fallback(temp)
         else:
-            announcement = f"Thermal anomaly at {temp:.1f}°C — could not identify source."
+            announcement = self._yolo_fallback(temp)
 
         self._narrate(announcement)
         self._last_investigation = time.time()
@@ -386,6 +389,36 @@ class FrontierExplorer:
         self.should_stop = False
         self._narrate("Resuming exploration.")
         print("[EXPLORE] Investigation complete — resuming")
+
+    def _yolo_fallback(self, temp):
+        """Fallback to YOLO if Gemini Vision fails."""
+        scan_topic = roslibpy.Topic(self.client, "/yolo/scan_request", "std_msgs/String")
+        result_topic = roslibpy.Topic(self.client, "/yolo/scan_result", "std_msgs/String")
+        scan_result = {"done": False, "detections": []}
+
+        def on_result(msg):
+            try:
+                data = json.loads(msg.get("data", "{}"))
+                if data.get("scan"):
+                    scan_result["detections"] = data.get("detections", [])
+                    scan_result["done"] = True
+            except Exception:
+                pass
+
+        result_topic.subscribe(on_result)
+        time.sleep(0.2)
+        scan_topic.publish(roslibpy.Message({"data": "scan"}))
+        for _ in range(40):
+            if scan_result["done"]:
+                break
+            time.sleep(0.1)
+        result_topic.unsubscribe()
+
+        detections = scan_result["detections"]
+        if detections:
+            labels = [f"{d['label']} ({d['confidence']:.0%})" for d in detections[:3]]
+            return f"Found: {', '.join(labels)} at {temp:.1f}°C"
+        return f"Thermal anomaly at {temp:.1f}°C — could not identify source."
 
     # ── Mission ──
 
