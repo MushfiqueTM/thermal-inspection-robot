@@ -336,42 +336,75 @@ class FrontierExplorer:
         # Wait for robot to be fully stationary before scanning
         time.sleep(1)
 
-        # Capture RGB frame for Gemini Vision analysis
-        import base64
-        frame_data = {"done": False, "b64": None}
-        img_topic = roslibpy.Topic(self.client,
+        # Capture RGB and thermal frames for Gemini Vision
+        rgb_data = {"done": False, "b64": None}
+        thermal_data = {"done": False, "b64": None}
+
+        rgb_topic = roslibpy.Topic(self.client,
             "/ascamera/camera_publisher/rgb0/image_compressed",
             "sensor_msgs/CompressedImage")
+        thermal_topic = roslibpy.Topic(self.client,
+            "/thermal/image_colour", "sensor_msgs/Image")
 
-        def on_frame(msg):
-            frame_data["b64"] = msg.get("data", "")
-            frame_data["done"] = True
+        def on_rgb(msg):
+            rgb_data["b64"] = msg.get("data", "")
+            rgb_data["done"] = True
 
-        img_topic.subscribe(on_frame)
-        for _ in range(30):
-            if frame_data["done"]:
+        def on_thermal(msg):
+            # Convert raw thermal image to base64 JPEG for Gemini
+            try:
+                import cv2
+                import numpy as np
+                import base64
+                w, h = msg.get("width", 0), msg.get("height", 0)
+                enc = msg.get("encoding", "rgb8")
+                raw = bytes([int(b) for b in msg.get("data", [])])  # rosbridge sends as array
+                if enc == "rgb8" and w > 0 and h > 0:
+                    arr = np.frombuffer(raw[:w*h*3], dtype=np.uint8).reshape(h, w, 3)
+                    _, jpg = cv2.imencode('.jpg', cv2.cvtColor(arr, cv2.COLOR_RGB2BGR))
+                    thermal_data["b64"] = base64.b64encode(jpg).decode()
+                    thermal_data["done"] = True
+            except Exception:
+                pass
+
+        rgb_topic.subscribe(on_rgb)
+        thermal_topic.subscribe(on_thermal)
+
+        for _ in range(30):  # wait up to 3s for both
+            if rgb_data["done"] and thermal_data["done"]:
                 break
             time.sleep(0.1)
-        img_topic.unsubscribe()
+        rgb_topic.unsubscribe()
+        thermal_topic.unsubscribe()
 
-        # Send to Gemini Vision for intelligent analysis
+        # Send to Gemini Vision
         announcement = f"Thermal anomaly at {temp:.1f}°C — could not analyze."
-        if frame_data["b64"]:
+        if rgb_data["b64"]:
             try:
                 from llm_client import call_llm_vision
+
+                images = [(rgb_data["b64"], "image/jpeg")]
+                thermal_note = ""
+                if thermal_data["b64"]:
+                    images.append((thermal_data["b64"], "image/jpeg"))
+                    thermal_note = (
+                        " The second image is the thermal view — hot areas appear "
+                        "red/yellow, cold areas blue. Match the hot region in the "
+                        "thermal image to the object in the RGB image."
+                    )
+
                 vision_prompt = (
-                    f"You are a thermal inspection robot. Your thermal camera detected a "
-                    f"heat source at {temp:.1f}°C at this location. "
-                    f"Describe what you see in this image in 1-2 sentences. "
-                    f"Identify the object causing the thermal anomaly if visible. "
-                    f"Be specific and concise."
+                    f"You are a thermal inspection robot. Your thermal camera detected "
+                    f"a heat source at {temp:.1f}°C. The first image is the RGB camera "
+                    f"view showing what's in front of the robot.{thermal_note} "
+                    f"In 1-2 sentences, identify the object causing the thermal anomaly "
+                    f"and describe it. Be specific."
                 )
-                result = call_llm_vision(vision_prompt, frame_data["b64"])
+                result = call_llm_vision(vision_prompt, images=images)
                 announcement = f"[{temp:.1f}°C] {result}"
-                print(f"[VISION] Gemini analysis: {result}")
+                print(f"[VISION] Gemini: {result}")
             except Exception as e:
                 print(f"[VISION] Error: {e}")
-                # Fallback to YOLO
                 announcement = self._yolo_fallback(temp)
         else:
             announcement = self._yolo_fallback(temp)

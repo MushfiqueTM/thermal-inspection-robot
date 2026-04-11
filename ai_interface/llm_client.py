@@ -49,18 +49,25 @@ def call_llm(system_prompt: str, user_message: str, history: list = None) -> str
     return '{"message": "Having trouble connecting. Try again.", "action": null, "parameters": {}}'
 
 
-def call_llm_vision(prompt: str, image_base64: str, mime_type: str = "image/jpeg") -> str:
-    """Send an image + text prompt to Gemini Vision and return the response."""
+def call_llm_vision(prompt: str, images: list = None,
+                     image_base64: str = None, mime_type: str = "image/jpeg") -> str:
+    """Send image(s) + text prompt to Gemini Vision.
+
+    images: list of (base64_str, mime_type) tuples for multiple images
+    image_base64: single image base64 (backward compatible)
+    """
     url = f"{GEMINI_URL}?key={GEMINI_API_KEY}"
     headers = {"Content-Type": "application/json"}
 
+    parts = [{"text": prompt}]
+    if images:
+        for img_b64, img_mime in images:
+            parts.append({"inline_data": {"mime_type": img_mime, "data": img_b64}})
+    elif image_base64:
+        parts.append({"inline_data": {"mime_type": mime_type, "data": image_base64}})
+
     payload = {
-        "contents": [{
-            "parts": [
-                {"text": prompt},
-                {"inline_data": {"mime_type": mime_type, "data": image_base64}},
-            ]
-        }],
+        "contents": [{"parts": parts}],
         "generationConfig": {"temperature": 0.3, "maxOutputTokens": 300},
     }
 

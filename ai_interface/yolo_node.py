@@ -57,6 +57,7 @@ def main():
     det_topic = roslibpy.Topic(client, "/anomaly/detection", "std_msgs/String")
     vis_topic = roslibpy.Topic(client, "/yolo/detections", "std_msgs/String")
     scan_result_topic = roslibpy.Topic(client, "/yolo/scan_result", "std_msgs/String")
+    color_img_topic = roslibpy.Topic(client, "/camera/color_compressed", "sensor_msgs/CompressedImage")
 
     # --- Continuous detection loop (Feature 1: visual overlay) ---
     def continuous_loop():
@@ -87,6 +88,14 @@ def main():
             vis_topic.publish(roslibpy.Message({
                 "data": json.dumps({"frame_w": w, "frame_h": h, "detections": detections})
             }))
+
+            # Republish color JPEG (the input was decoded to BGR color by cv2)
+            _, jpg = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 40])
+            color_img_topic.publish(roslibpy.Message({
+                "format": "jpeg",
+                "data": base64.b64encode(jpg).decode(),
+            }))
+
             time.sleep(CONTINUOUS_INTERVAL)
 
     threading.Thread(target=continuous_loop, daemon=True).start()
