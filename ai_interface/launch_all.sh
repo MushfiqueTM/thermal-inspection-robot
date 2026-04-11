@@ -47,6 +47,15 @@ for i in $(seq 1 120); do
     sleep 1
 done
 
+# Tilt camera slightly upward (servo 1, 1300us = tilted up from center 1500)
+python3 -c "
+import roslibpy, time
+c = roslibpy.Ros(host='$PI_HOST', port=9090); c.run()
+t = roslibpy.Topic(c, '/robot/ros_robot_controller/pwm_servo/set_state', 'ros_robot_controller_msgs/SetPWMServoState')
+t.publish(roslibpy.Message({'duration': 0.5, 'state': [{'id': [1], 'position': [1300], 'offset': [0]}]}))
+time.sleep(1); c.terminate()
+" 2>/dev/null &
+
 echo "[LAUNCH] Starting YOLO node..."
 cd "$SCRIPT_DIR"
 python3 -u yolo_node.py > /tmp/yolo_node.log 2>&1 &
