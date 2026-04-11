@@ -145,9 +145,10 @@ def drive_and_reply(client, display_text, action, parameters, user_message,
     movement_in_progress = True
 
     try:
-        # Pause explorer while user moves
-        if explorer_cmd_topic:
-            explorer_cmd_topic.publish(roslibpy.Message({"data": json.dumps({"command": "pause_for_movement"})}))
+        # Stop explorer — user is in control
+        _cmd = _get_explorer_cmd_topic()
+        if _cmd:
+            _cmd.publish(roslibpy.Message({"data": json.dumps({"command": "stop"})}))
             time.sleep(0.2)
 
         ticks = int(duration * 10)
@@ -173,12 +174,16 @@ def drive_and_reply(client, display_text, action, parameters, user_message,
         print(f"[NAV] Error during movement: {e}")
     finally:
         movement_in_progress = False
-        # Resume explorer after user movement
-        if explorer_cmd_topic:
-            explorer_cmd_topic.publish(roslibpy.Message({"data": json.dumps({"command": "resume_after_movement"})}))
 
 
-explorer_cmd_topic = None  # Set in main()
+_client_ref = None  # Set in main()
+
+
+def _get_explorer_cmd_topic():
+    """Create a fresh topic object to avoid stale connections."""
+    if _client_ref and _client_ref.is_connected:
+        return roslibpy.Topic(_client_ref, "/explorer/command", "std_msgs/String")
+    return None
 
 
 def on_chat_input(msg, client):
@@ -189,23 +194,28 @@ def on_chat_input(msg, client):
     msg_lower = user_message.lower().strip()
 
     # Explorer control commands — handle directly, skip LLM
-    if msg_lower in ("explore", "start exploring", "resume", "resume exploring"):
-        if explorer_cmd_topic:
-            explorer_cmd_topic.publish(roslibpy.Message({"data": json.dumps({"command": "start"})}))
-        _publish_reply(client, "Exploration resumed.", None, {}, user_message)
-        return
-
-    if msg_lower in ("stop", "halt"):
-        if explorer_cmd_topic:
-            explorer_cmd_topic.publish(roslibpy.Message({"data": json.dumps({"command": "stop"})}))
+    # Check for stop-like phrases
+    stop_phrases = ["stop", "halt", "stop the robot", "stop moving", "freeze", "don't move", "emergency stop"]
+    if any(msg_lower == p or msg_lower.startswith(p) for p in stop_phrases):
+        _cmd = _get_explorer_cmd_topic()
+        if _cmd:
+            _cmd.publish(roslibpy.Message({"data": json.dumps({"command": "stop"})}))
         roslibpy.Topic(client, "/robot/controller/cmd_vel", "geometry_msgs/Twist").publish(
             roslibpy.Message({"linear": {"x": 0, "y": 0, "z": 0}, "angular": {"x": 0, "y": 0, "z": 0}}))
         _publish_reply(client, "Stopped.", None, {}, user_message)
         return
 
+    if msg_lower in ("explore", "start exploring", "resume", "resume exploring", "continue", "keep going", "go"):
+        _cmd = _get_explorer_cmd_topic()
+        if _cmd:
+            _cmd.publish(roslibpy.Message({"data": json.dumps({"command": "start"})}))
+        _publish_reply(client, "Exploration resumed.", None, {}, user_message)
+        return
+
     if msg_lower in ("stop exploring", "pause exploring", "pause"):
-        if explorer_cmd_topic:
-            explorer_cmd_topic.publish(roslibpy.Message({"data": json.dumps({"command": "stop"})}))
+        _cmd = _get_explorer_cmd_topic()
+        if _cmd:
+            _cmd.publish(roslibpy.Message({"data": json.dumps({"command": "stop"})}))
         _publish_reply(client, "Exploration paused.", None, {}, user_message)
         return
 
@@ -324,8 +334,8 @@ def main():
     roslibpy.Topic(client, "/yolo/scan_result", "std_msgs/String").subscribe(on_scan_result)
 
     # Explorer command publisher
-    global explorer_cmd_topic
-    explorer_cmd_topic = roslibpy.Topic(client, "/explorer/command", "std_msgs/String")
+    global _client_ref
+    _client_ref = client
 
     # Explorer narration → show in chat
     def on_narration(msg):

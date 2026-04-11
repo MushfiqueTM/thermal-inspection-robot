@@ -17,7 +17,7 @@ ROSBRIDGE_HOST = "172.20.10.2"
 ROSBRIDGE_PORT = 9090
 CONFIDENCE_THRESHOLD = 0.30
 COOLDOWN_SEC = 5
-CONTINUOUS_INTERVAL = 0.35  # ~3 FPS continuous scanning
+CONTINUOUS_INTERVAL = 1.0  # ~1 FPS continuous scanning (saves CPU/RAM)
 
 
 def main():
@@ -90,7 +90,7 @@ def main():
             time.sleep(CONTINUOUS_INTERVAL)
 
     threading.Thread(target=continuous_loop, daemon=True).start()
-    print("[YOLO] Continuous detection started (~3 FPS)")
+    print("[YOLO] Continuous detection started (~1 FPS)")
 
     # --- Hotspot-triggered detection (for anomaly investigation) ---
     def on_hotspots(msg):
