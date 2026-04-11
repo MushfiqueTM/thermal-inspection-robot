@@ -400,24 +400,61 @@
       const animRef = useRef(null);
       const markersRef = useRef([]);
       const robotStateRef = useRef(null);
+      const mapToOdomRef = useRef(null);  // map->odom transform
+      const odomPoseRef = useRef(null);   // raw odom pose
 
       useCanvasResize(canvasRef, dirtyRef);
 
-      // Subscribe to /map, /amcl_pose, /anomaly/detection, /robot_state
+      // Subscribe to /map, tf, odom, detections, robot_state
       useEffect(() => {
         if (!ros || !connected) return;
         const mapTopic = new ROSLIB.Topic({ ros, name: '/map', messageType: 'nav_msgs/OccupancyGrid', throttle_rate: 500 });
-        // slam_toolbox publishes pose to /pose, fallback to /robot/odom
-        const poseTopic = new ROSLIB.Topic({ ros, name: '/pose', messageType: 'geometry_msgs/PoseWithCovarianceStamped' });
         const odomTopic = new ROSLIB.Topic({ ros, name: '/robot/odom', messageType: 'nav_msgs/Odometry' });
+        // Subscribe to /tf to get map->odom transform from slam_toolbox
+        const tfTopic = new ROSLIB.Topic({ ros, name: '/tf', messageType: 'tf2_msgs/TFMessage', throttle_rate: 200 });
         const detTopic = new ROSLIB.Topic({ ros, name: '/anomaly/detection', messageType: 'std_msgs/String' });
         const stateTopic = new ROSLIB.Topic({ ros, name: '/robot_state', messageType: 'std_msgs/String' });
 
         mapTopic.subscribe(msg => { mapRef.current = msg; hasDataRef.current = true; dirtyRef.current = true; });
-        poseTopic.subscribe(msg => { poseRef.current = msg.pose.pose; dirtyRef.current = true; });
+
+        // Get robot pose directly from tf: map->base_footprint (includes SLAM correction)
+        tfTopic.subscribe(msg => {
+          const transforms = msg.transforms || [];
+          for (const t of transforms) {
+            const parent = t.header?.frame_id || '';
+            const child = t.child_frame_id || '';
+            // Look for map->odom (published by slam_toolbox)
+            if (parent.includes('map') && child.includes('odom')) {
+              mapToOdomRef.current = t.transform;
+            }
+          }
+          // Recompute pose from latest odom + map->odom transform
+          if (mapToOdomRef.current && odomPoseRef.current) {
+            const tf = mapToOdomRef.current;
+            const tx = tf.translation.x, ty = tf.translation.y;
+            const qz = tf.rotation.z, qw = tf.rotation.w;
+            const tfYaw = Math.atan2(2 * qw * qz, 1 - 2 * qz * qz);
+            const op = odomPoseRef.current;
+            const ox = op.position.x, oy = op.position.y;
+            const oqz = op.orientation.z, oqw = op.orientation.w;
+            const oYaw = Math.atan2(2 * oqw * oqz, 1 - 2 * oqz * oqz);
+            poseRef.current = {
+              position: {
+                x: tx + ox * Math.cos(tfYaw) - oy * Math.sin(tfYaw),
+                y: ty + ox * Math.sin(tfYaw) + oy * Math.cos(tfYaw), z: 0,
+              },
+              orientation: { x: 0, y: 0,
+                z: Math.sin((tfYaw + oYaw) / 2),
+                w: Math.cos((tfYaw + oYaw) / 2),
+              },
+            };
+            dirtyRef.current = true;
+          }
+        });
+
         odomTopic.subscribe(msg => {
-          // Always update from odom (more reliable than /pose which may not publish)
-          poseRef.current = msg.pose.pose; dirtyRef.current = true;
+          odomPoseRef.current = msg.pose.pose;
+          dirtyRef.current = true;
         });
         stateTopic.subscribe(msg => {
           try { robotStateRef.current = JSON.parse(msg.data); } catch {}
@@ -444,7 +481,7 @@
           } catch {}
         });
 
-        return () => { mapTopic.unsubscribe(); poseTopic.unsubscribe(); odomTopic.unsubscribe(); detTopic.unsubscribe(); stateTopic.unsubscribe(); };
+        return () => { mapTopic.unsubscribe(); odomTopic.unsubscribe(); tfTopic.unsubscribe(); detTopic.unsubscribe(); stateTopic.unsubscribe(); };
       }, [ros, connected]);
 
       // Render loop
@@ -892,41 +929,48 @@
     /* ── ImagePanels (middle column) ── */
     /* ── CameraPanel — main RGB camera (left, biggest) ── */
     /* ── ServoControl — camera pan/tilt arrows ── */
+    const SERVO_DEFAULT_TILT = 1300;  // slightly tilted up
+    const SERVO_DEFAULT_PAN = 1500;   // centered
+
+    function sendServoCmd(ros, connected, id, position) {
+      if (!ros || !connected) return;
+      const topic = new ROSLIB.Topic({ ros,
+        name: '/robot/ros_robot_controller/pwm_servo/set_state',
+        messageType: 'ros_robot_controller_msgs/SetPWMServoState'
+      });
+      topic.publish(new ROSLIB.Message({
+        duration: 0.3,
+        state: [{ id: [id], position: [position], offset: [0] }]
+      }));
+    }
+
+    function resetServoToDefault(ros, connected) {
+      sendServoCmd(ros, connected, 1, SERVO_DEFAULT_TILT);
+      sendServoCmd(ros, connected, 2, SERVO_DEFAULT_PAN);
+    }
+
     function ServoControl({ ros, connected, visible }) {
-      const tiltRef = useRef(1500);  // servo 1, center=1500
-      const panRef = useRef(1500);   // servo 4, center=1500
-      const STEP = 100;  // pulse step per click (~6 degrees)
+      const tiltRef = useRef(SERVO_DEFAULT_TILT);
+      const panRef = useRef(SERVO_DEFAULT_PAN);
+      const STEP = 100;
       const MIN_PULSE = 800;
       const MAX_PULSE = 2200;
-
-      const sendServo = useCallback((id, position) => {
-        if (!ros || !connected) return;
-        const topic = new ROSLIB.Topic({ ros,
-          name: '/robot/ros_robot_controller/pwm_servo/set_state',
-          messageType: 'ros_robot_controller_msgs/SetPWMServoState'
-        });
-        topic.publish(new ROSLIB.Message({
-          duration: 0.3,
-          state: [{ id: [id], position: [position], offset: [0] }]
-        }));
-      }, [ros, connected]);
 
       const move = useCallback((axis, dir) => {
         if (axis === 'tilt') {
           tiltRef.current = Math.max(MIN_PULSE, Math.min(MAX_PULSE, tiltRef.current + dir * STEP));
-          sendServo(1, tiltRef.current);
+          sendServoCmd(ros, connected, 1, tiltRef.current);
         } else {
           panRef.current = Math.max(MIN_PULSE, Math.min(MAX_PULSE, panRef.current + dir * STEP));
-          sendServo(4, panRef.current);
+          sendServoCmd(ros, connected, 2, panRef.current);
         }
-      }, [sendServo]);
+      }, [ros, connected]);
 
       const reset = useCallback(() => {
-        tiltRef.current = 1500;
-        panRef.current = 1500;
-        sendServo(1, 1500);
-        sendServo(4, 1500);
-      }, [sendServo]);
+        tiltRef.current = SERVO_DEFAULT_TILT;
+        panRef.current = SERVO_DEFAULT_PAN;
+        resetServoToDefault(ros, connected);
+      }, [ros, connected]);
 
       if (!visible) return null;
 
@@ -945,25 +989,38 @@
     }
 
     function CameraPanel({ ros, connected, manualMode }) {
+      const [camOn, setCamOn] = useState(true);
       return (
         <div className="panel panel-left">
           <div className="panel-header">
             <span>Primary Camera</span>
-            <span className="live-dot" />
+            <button onClick={() => setCamOn(p => !p)} style={{
+              background: camOn ? 'rgba(0,230,118,0.2)' : 'rgba(255,23,68,0.2)',
+              border: '1px solid ' + (camOn ? '#00e676' : '#ff1744'),
+              color: camOn ? '#00e676' : '#ff1744', borderRadius: '3px',
+              padding: '1px 8px', fontSize: '9px', fontFamily: 'Orbitron, monospace',
+              cursor: 'pointer', letterSpacing: '1px',
+            }}>{camOn ? 'LIVE' : 'OFF'}</button>
           </div>
-          <CompressedImageCanvas
-            ros={ros} connected={connected}
-            topicName="/ascamera/camera_publisher/rgb0/image_compressed"
-            throttleRate={333}
-            placeholder="No camera feed"
-            showThermalPiP={true}
-          >
-            <div className="camera-overlay">
-              <span className="tag">CAM-01 RGB</span>
-              <span className="tag">YOLO-11s</span>
+          {camOn ? (
+            <CompressedImageCanvas
+              ros={ros} connected={connected}
+              topicName="/ascamera/camera_publisher/rgb0/image_compressed"
+              throttleRate={333}
+              placeholder="No camera feed"
+              showThermalPiP={true}
+            >
+              <div className="camera-overlay">
+                <span className="tag">CAM-01 RGB</span>
+                <span className="tag">YOLO-11s</span>
+              </div>
+              <ServoControl ros={ros} connected={connected} visible={manualMode} />
+            </CompressedImageCanvas>
+          ) : (
+            <div className="canvas-wrap" style={{display:'flex',alignItems:'center',justifyContent:'center'}}>
+              <span style={{color:'#2a3a5a',fontFamily:'Orbitron,monospace',fontSize:'12px',letterSpacing:'2px'}}>CAMERA OFF</span>
             </div>
-            <ServoControl ros={ros} connected={connected} visible={manualMode} />
-          </CompressedImageCanvas>
+          )}
         </div>
       );
     }
@@ -1075,8 +1132,9 @@
               const vel = new ROSLIB.Topic({ ros, name: '/robot/controller/cmd_vel', messageType: 'geometry_msgs/Twist' });
               vel.publish(new ROSLIB.Message({ linear: {x:0,y:0,z:0}, angular: {x:0,y:0,z:0} }));
             } else {
-              // Switching TO auto: resume explorer
+              // Switching TO auto: resume explorer + reset camera to default
               cmd.publish(new ROSLIB.Message({ data: JSON.stringify({ command: 'start' }) }));
+              resetServoToDefault(ros, connected);
             }
           }
           return !prev;

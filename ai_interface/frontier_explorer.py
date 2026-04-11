@@ -60,13 +60,14 @@ class FrontierExplorer:
         self.paused_by_user = False
         self.should_stop = False
 
-        # Pose (map frame preferred, odom fallback)
+        # Pose
         self.map_data = None
         self.map_info = None
         self.robot_x = 0.0
         self.robot_y = 0.0
         self.robot_yaw = 0.0
-        self.pose_from_slam = False  # True if we got a /pose update
+        self.pose_from_slam = False
+        self.map_to_odom_tf = None  # (tx, ty, yaw) map->odom transform
         self.lock = threading.Lock()
 
         # Lidar — uses angle_min/angle_increment from message
@@ -110,6 +111,9 @@ class FrontierExplorer:
                        "geometry_msgs/PoseWithCovarianceStamped").subscribe(self._on_pose)
         roslibpy.Topic(self.client, "/robot/odom",
                        "nav_msgs/Odometry").subscribe(self._on_odom)
+        # Subscribe to /tf for map->odom transform
+        roslibpy.Topic(self.client, "/tf", "tf2_msgs/TFMessage",
+                       throttle_rate=200).subscribe(self._on_tf)
         roslibpy.Topic(self.client, "/scan_raw", "sensor_msgs/LaserScan",
                        throttle_rate=100).subscribe(self._on_scan)
         roslibpy.Topic(self.client, "/thermal/hotspots", "std_msgs/String",
@@ -136,6 +140,21 @@ class FrontierExplorer:
             self.map_info = msg.get("info", {})
             self.map_data = msg.get("data", [])
 
+    def _on_tf(self, msg):
+        """Capture map->odom transform from slam_toolbox."""
+        transforms = msg.get("transforms", [])
+        for t in transforms:
+            parent = t.get("header", {}).get("frame_id", "")
+            child = t.get("child_frame_id", "")
+            if "map" in parent and "odom" in child:
+                tr = t.get("transform", {})
+                tx = tr.get("translation", {}).get("x", 0)
+                ty = tr.get("translation", {}).get("y", 0)
+                rz = tr.get("rotation", {}).get("z", 0)
+                rw = tr.get("rotation", {}).get("w", 1)
+                yaw = math.atan2(2 * rw * rz, 1 - 2 * rz * rz)
+                self.map_to_odom_tf = (tx, ty, yaw)
+
     def _on_pose(self, msg):
         """Robot pose from slam_toolbox — in map frame (preferred)."""
         pos = msg.get("pose", {}).get("pose", {}).get("position", {})
@@ -146,20 +165,32 @@ class FrontierExplorer:
         self.pose_from_slam = True
 
     def _on_odom(self, msg):
-        """Odometry fallback — only use if /pose hasn't published."""
+        """Apply map->odom transform to get map-frame position."""
         pos = msg.get("pose", {}).get("pose", {}).get("position", {})
         ori = msg.get("pose", {}).get("pose", {}).get("orientation", {})
-        if not self.pose_from_slam:
-            self.robot_x = pos.get("x", 0)
-            self.robot_y = pos.get("y", 0)
+        ox, oy = pos.get("x", 0), pos.get("y", 0)
+
+        # Apply map->odom transform to get map-frame position + yaw
+        if self.map_to_odom_tf and not self.pose_from_slam:
+            tx, ty, tf_yaw = self.map_to_odom_tf
+            self.robot_x = tx + ox * math.cos(tf_yaw) - oy * math.sin(tf_yaw)
+            self.robot_y = ty + ox * math.sin(tf_yaw) + oy * math.cos(tf_yaw)
+            # Combine tf yaw with odom yaw for correct heading
+            qz = ori.get("z", 0)
+            qw = ori.get("w", 1)
+            odom_yaw = math.atan2(2 * qw * qz, 1 - 2 * qz * qz)
+            self.robot_yaw = tf_yaw + odom_yaw
+        elif not self.pose_from_slam:
+            self.robot_x = ox
+            self.robot_y = oy
             self._set_yaw(ori)
-        # Always track distance from odom (more frequent updates)
-        cx, cy = pos.get("x", 0), pos.get("y", 0)
+
+        # Track distance
         if self.mission_active and self.prev_odom_pos:
-            dx = cx - self.prev_odom_pos[0]
-            dy = cy - self.prev_odom_pos[1]
+            dx = ox - self.prev_odom_pos[0]
+            dy = oy - self.prev_odom_pos[1]
             self.total_distance += math.hypot(dx, dy)
-        self.prev_odom_pos = (cx, cy)
+        self.prev_odom_pos = (ox, oy)
 
     def _set_yaw(self, ori):
         qx = ori.get("x", 0)
@@ -211,11 +242,13 @@ class FrontierExplorer:
                 if time.time() - self._last_investigation < 30:
                     return
                 self.paused_for_hotspot = True
+                self.should_stop = True
                 self._stop()
                 hotspots = data.get("hotspots", [])
                 self._hotspot_data = hotspots[0] if hotspots else None
-                self._narrate("Hotspot detected. Investigating.")
-                print("[EXPLORE] Hotspot — investigating")
+                self._narrate("Hotspot detected. Stopping to investigate.")
+                print("[EXPLORE] Hotspot — full stop + investigating")
+                # Small delay to ensure robot is fully stopped
                 threading.Thread(target=self._investigate_hotspot, daemon=True).start()
         except Exception:
             pass
@@ -280,42 +313,60 @@ class FrontierExplorer:
         THERMAL_W = 32
         THERMAL_FOV = 55
 
+        # Full stop — send multiple zero velocity commands to be sure
+        for _ in range(5):
+            self._stop()
+            time.sleep(0.2)
+
         if self._hotspot_data:
             cx = self._hotspot_data.get("x", 16)
             temp = self._hotspot_data.get("temp_c", 0)
+            # Turn toward hotspot but DON'T drive closer
             offset = (cx - THERMAL_W / 2) / (THERMAL_W / 2)
             turn_angle = offset * (THERMAL_FOV / 2)
             if abs(turn_angle) > 5:
                 self._spin(int(-turn_angle))
-                time.sleep(0.3)
-            self._drive_straight(0.5)
-            time.sleep(0.5)
+                # Stop again after turning
+                for _ in range(3):
+                    self._stop()
+                    time.sleep(0.2)
         else:
             temp = 0
 
-        # YOLO scan
-        scan_topic = roslibpy.Topic(self.client, "/yolo/scan_request", "std_msgs/String")
-        result_topic = roslibpy.Topic(self.client, "/yolo/scan_result", "std_msgs/String")
-        scan_result = {"done": False, "detections": []}
+        # Wait for robot to be fully stationary before scanning
+        time.sleep(1)
 
-        def on_result(msg):
-            try:
-                data = json.loads(msg.get("data", "{}"))
-                if data.get("scan"):
-                    scan_result["detections"] = data.get("detections", [])
-                    scan_result["done"] = True
-            except Exception:
-                pass
+        # YOLO scan — try twice in case first attempt times out
+        detections = []
+        for attempt in range(2):
+            scan_topic = roslibpy.Topic(self.client, "/yolo/scan_request", "std_msgs/String")
+            result_topic = roslibpy.Topic(self.client, "/yolo/scan_result", "std_msgs/String")
+            scan_result = {"done": False, "detections": []}
 
-        result_topic.subscribe(on_result)
-        scan_topic.publish(roslibpy.Message({"data": "scan"}))
-        for _ in range(30):
-            if scan_result["done"]:
+            def on_result(msg):
+                try:
+                    data = json.loads(msg.get("data", "{}"))
+                    if data.get("scan"):
+                        scan_result["detections"] = data.get("detections", [])
+                        scan_result["done"] = True
+                except Exception:
+                    pass
+
+            result_topic.subscribe(on_result)
+            time.sleep(0.2)  # let subscription establish
+            scan_topic.publish(roslibpy.Message({"data": "scan"}))
+
+            for _ in range(40):  # wait up to 4 seconds
+                if scan_result["done"]:
+                    break
+                time.sleep(0.1)
+            result_topic.unsubscribe()
+
+            detections = scan_result["detections"]
+            if detections:
                 break
-            time.sleep(0.1)
-        result_topic.unsubscribe()
-
-        detections = scan_result["detections"]
+            print(f"[INVESTIGATE] YOLO scan attempt {attempt+1} — no results, retrying")
+            time.sleep(1)
         if detections:
             labels = [f"{d['label']} ({d['confidence']:.0%})" for d in detections[:3]]
             announcement = f"Found: {', '.join(labels)} at {temp:.1f}°C"
@@ -326,7 +377,15 @@ class FrontierExplorer:
         self._last_investigation = time.time()
         if self.mission_active:
             self.anomalies_found += 1
+
+        # Wait a moment for the user to see the announcement
+        time.sleep(3)
+
+        # Resume exploration automatically
         self.paused_for_hotspot = False
+        self.should_stop = False
+        self._narrate("Resuming exploration.")
+        print("[EXPLORE] Investigation complete — resuming")
 
     # ── Mission ──
 
