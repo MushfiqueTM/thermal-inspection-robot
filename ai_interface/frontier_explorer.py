@@ -114,6 +114,8 @@ class FrontierExplorer:
         # Subscribe to /tf for map->odom transform
         roslibpy.Topic(self.client, "/tf", "tf2_msgs/TFMessage",
                        throttle_rate=200).subscribe(self._on_tf)
+        # IMU for yaw (odom_publisher doesn't track rotation)
+        roslibpy.Topic(self.client, "/imu", "sensor_msgs/Imu").subscribe(self._on_imu)
         roslibpy.Topic(self.client, "/scan_raw", "sensor_msgs/LaserScan",
                        throttle_rate=100).subscribe(self._on_scan)
         roslibpy.Topic(self.client, "/thermal/hotspots", "std_msgs/String",
@@ -139,6 +141,16 @@ class FrontierExplorer:
         with self.lock:
             self.map_info = msg.get("info", {})
             self.map_data = msg.get("data", [])
+
+    def _on_imu(self, msg):
+        """Get yaw directly from IMU (more reliable than odom for rotation)."""
+        ori = msg.get("orientation", {})
+        qx = ori.get("x", 0)
+        qy = ori.get("y", 0)
+        qz = ori.get("z", 0)
+        qw = ori.get("w", 1)
+        self.robot_yaw = math.atan2(2 * (qw * qz + qx * qy),
+                                     1 - 2 * (qy * qy + qz * qz))
 
     def _on_tf(self, msg):
         """Capture map->odom transform from slam_toolbox."""

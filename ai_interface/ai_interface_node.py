@@ -224,9 +224,42 @@ def on_chat_input(msg, client):
         _publish_reply(client, "I'm still moving. Please wait.", None, {}, user_message)
         return
 
-    # Check for vision-related query — trigger on-demand YOLO scan
+    # Vision queries — use Gemini Vision with actual camera image
+    VISION_DESCRIBE = ["what do you see", "what can you see", "what is that", "describe what",
+                       "what's around", "what's visible", "look around"]
+    VISION_NAVIGATE = ["go near", "go to the", "find the", "approach the"]
+
+    if any(kw in user_message.lower() for kw in VISION_DESCRIBE):
+        # Capture RGB frame and send to Gemini Vision
+        frame_data = {"done": False, "b64": None}
+        img_topic = roslibpy.Topic(client,
+            "/ascamera/camera_publisher/rgb0/image_compressed",
+            "sensor_msgs/CompressedImage")
+        def on_frame(msg):
+            frame_data["b64"] = msg.get("data", "")
+            frame_data["done"] = True
+        img_topic.subscribe(on_frame)
+        for _ in range(30):
+            if frame_data["done"]:
+                break
+            time.sleep(0.1)
+        img_topic.unsubscribe()
+
+        if frame_data["b64"]:
+            from llm_client import call_llm_vision
+            vision_result = call_llm_vision(
+                "You are a thermal inspection robot. Describe what you see in this image "
+                "in 2-3 sentences. Mention specific objects, their positions (left, center, right), "
+                "and any notable features. Be concise and natural.",
+                image_base64=frame_data["b64"])
+            _publish_reply(client, vision_result, None, {}, user_message)
+        else:
+            _publish_reply(client, "I can't see anything right now — no camera feed.", None, {}, user_message)
+        return
+
+    # Navigation vision queries — use YOLO for spatial awareness
     vision_detections = latest_yolo_detections
-    if any(kw in user_message.lower() for kw in VISION_KEYWORDS):
+    if any(kw in user_message.lower() for kw in VISION_NAVIGATE):
         scan_event.clear()
         roslibpy.Topic(client, "/yolo/scan_request", "std_msgs/String").publish(
             roslibpy.Message({"data": "scan"}))
