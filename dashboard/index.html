@@ -402,6 +402,8 @@
       const robotStateRef = useRef(null);
       const mapToOdomRef = useRef(null);  // map->odom transform
       const odomPoseRef = useRef(null);   // raw odom pose
+      const trailRef = useRef([]);        // robot trail points
+      const lastTrailPos = useRef(null);  // for distance-based sampling
 
       useCanvasResize(canvasRef, dirtyRef);
 
@@ -454,6 +456,18 @@
 
         odomTopic.subscribe(msg => {
           odomPoseRef.current = msg.pose.pose;
+          // Record trail point if robot moved >0.1m from last point
+          if (poseRef.current) {
+            const px = poseRef.current.position.x;
+            const py = poseRef.current.position.y;
+            const last = lastTrailPos.current;
+            if (!last || Math.hypot(px - last[0], py - last[1]) > 0.1) {
+              trailRef.current.push([px, py]);
+              lastTrailPos.current = [px, py];
+              // Keep max 2000 points
+              if (trailRef.current.length > 2000) trailRef.current = trailRef.current.slice(-2000);
+            }
+          }
           dirtyRef.current = true;
         });
         stateTopic.subscribe(msg => {
@@ -536,6 +550,31 @@
           ctx.fillStyle = '#111';
           ctx.fillRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(osc, 0, 0, gw, gh, offX, offY, dw, dh);
+
+          // Draw robot trail
+          const trail = trailRef.current;
+          if (trail.length > 1) {
+            ctx.beginPath();
+            ctx.strokeStyle = 'rgba(0, 212, 255, 0.4)';
+            ctx.lineWidth = 2;
+            ctx.lineJoin = 'round';
+            for (let i = 0; i < trail.length; i++) {
+              const tx = offX + ((trail[i][0] - ox) / res) * scale;
+              const ty = offY + (gh - (trail[i][1] - oy) / res) * scale;
+              if (i === 0) ctx.moveTo(tx, ty);
+              else ctx.lineTo(tx, ty);
+            }
+            ctx.stroke();
+            // Trail dots at intervals
+            ctx.fillStyle = 'rgba(0, 212, 255, 0.6)';
+            for (let i = 0; i < trail.length; i += 10) {
+              const tx = offX + ((trail[i][0] - ox) / res) * scale;
+              const ty = offY + (gh - (trail[i][1] - oy) / res) * scale;
+              ctx.beginPath();
+              ctx.arc(tx, ty, 2, 0, 2 * Math.PI);
+              ctx.fill();
+            }
+          }
 
           // Draw robot pose
           const pose = poseRef.current;
