@@ -404,6 +404,7 @@
       const odomPoseRef = useRef(null);   // raw odom pose
       const trailRef = useRef([]);        // robot trail points
       const lastTrailPos = useRef(null);  // for distance-based sampling
+      const imuYawRef = useRef(0);        // yaw from IMU (reliable rotation)
 
       useCanvasResize(canvasRef, dirtyRef);
 
@@ -414,6 +415,7 @@
         const odomTopic = new ROSLIB.Topic({ ros, name: '/robot/odom', messageType: 'nav_msgs/Odometry' });
         // Subscribe to /tf to get map->odom transform from slam_toolbox
         const tfTopic = new ROSLIB.Topic({ ros, name: '/tf', messageType: 'tf2_msgs/TFMessage', throttle_rate: 200 });
+        const imuTopic = new ROSLIB.Topic({ ros, name: '/imu', messageType: 'sensor_msgs/Imu', throttle_rate: 100 });
         const detTopic = new ROSLIB.Topic({ ros, name: '/anomaly/detection', messageType: 'std_msgs/String' });
         const stateTopic = new ROSLIB.Topic({ ros, name: '/robot_state', messageType: 'std_msgs/String' });
 
@@ -470,6 +472,12 @@
           }
           dirtyRef.current = true;
         });
+        imuTopic.subscribe(msg => {
+          const ori = msg.orientation || {};
+          const qx = ori.x || 0, qy = ori.y || 0, qz = ori.z || 0, qw = ori.w || 1;
+          imuYawRef.current = Math.atan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz));
+          dirtyRef.current = true;
+        });
         stateTopic.subscribe(msg => {
           try { robotStateRef.current = JSON.parse(msg.data); } catch {}
         });
@@ -495,7 +503,7 @@
           } catch {}
         });
 
-        return () => { mapTopic.unsubscribe(); odomTopic.unsubscribe(); tfTopic.unsubscribe(); detTopic.unsubscribe(); stateTopic.unsubscribe(); };
+        return () => { mapTopic.unsubscribe(); odomTopic.unsubscribe(); tfTopic.unsubscribe(); imuTopic.unsubscribe(); detTopic.unsubscribe(); stateTopic.unsubscribe(); };
       }, [ros, connected]);
 
       // Render loop
@@ -585,7 +593,7 @@
             const mapPxY = (pose.position.y - oy) / res;
             const canvasPxY = offY + (gh - mapPxY) * scale;
             const canvasPxX = offX + ((pose.position.x - ox) / res) * scale;
-            const yaw = quaternionToYaw(pose.orientation);
+            const yaw = imuYawRef.current || quaternionToYaw(pose.orientation);
 
             ctx.save();
             ctx.translate(canvasPxX, canvasPxY);
@@ -697,12 +705,19 @@
 
       useEffect(() => {
         if (!ros || !connected) return;
+        // Primary: color stream from YOLO node. Fallback: Pi's compressed (may be B&W)
         const topic = new ROSLIB.Topic({ ros, name: topicName, messageType: 'sensor_msgs/CompressedImage', throttle_rate: throttleRate || 333 });
-        topic.subscribe(msg => {
+        const fallbackTopic = new ROSLIB.Topic({ ros, name: '/ascamera/camera_publisher/rgb0/image_compressed', messageType: 'sensor_msgs/CompressedImage', throttle_rate: 500 });
+        let hasColorStream = false;
+
+        const decodeImg = (msg) => {
           const img = new Image();
           img.onload = () => { imgRef.current = img; hasDataRef.current = true; dirtyRef.current = true; };
           img.src = 'data:image/jpeg;base64,' + msg.data;
-        });
+        };
+
+        topic.subscribe(msg => { hasColorStream = true; decodeImg(msg); });
+        fallbackTopic.subscribe(msg => { if (!hasColorStream) decodeImg(msg); });
 
         // YOLO detections overlay
         const yoloTopic = new ROSLIB.Topic({ ros, name: '/yolo/detections', messageType: 'std_msgs/String', throttle_rate: 300 });
@@ -711,7 +726,7 @@
           dirtyRef.current = true;
         });
 
-        const unsubs = [() => topic.unsubscribe(), () => yoloTopic.unsubscribe()];
+        const unsubs = [() => topic.unsubscribe(), () => fallbackTopic.unsubscribe(), () => yoloTopic.unsubscribe()];
 
         // Thermal PiP
         if (showThermalPiP) {

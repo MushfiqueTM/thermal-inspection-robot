@@ -20,6 +20,7 @@ last_action = None
 latest_yolo_detections = []
 announced_detections = set()
 movement_in_progress = False
+latest_camera_b64 = None  # cached camera frame for Gemini Vision
 
 # Vision scan synchronization
 scan_result = {"detections": []}
@@ -230,28 +231,14 @@ def on_chat_input(msg, client):
     VISION_NAVIGATE = ["go near", "go to the", "find the", "approach the"]
 
     if any(kw in user_message.lower() for kw in VISION_DESCRIBE):
-        # Capture RGB frame and send to Gemini Vision
-        frame_data = {"done": False, "b64": None}
-        img_topic = roslibpy.Topic(client,
-            "/ascamera/camera_publisher/rgb0/image_compressed",
-            "sensor_msgs/CompressedImage")
-        def on_frame(msg):
-            frame_data["b64"] = msg.get("data", "")
-            frame_data["done"] = True
-        img_topic.subscribe(on_frame)
-        for _ in range(30):
-            if frame_data["done"]:
-                break
-            time.sleep(0.1)
-        img_topic.unsubscribe()
-
-        if frame_data["b64"]:
+        # Use cached camera frame — always available from startup subscription
+        if latest_camera_b64:
             from llm_client import call_llm_vision
             vision_result = call_llm_vision(
                 "You are a thermal inspection robot. Describe what you see in this image "
                 "in 2-3 sentences. Mention specific objects, their positions (left, center, right), "
                 "and any notable features. Be concise and natural.",
-                image_base64=frame_data["b64"])
+                image_base64=latest_camera_b64)
             _publish_reply(client, vision_result, None, {}, user_message)
         else:
             _publish_reply(client, "I can't see anything right now — no camera feed.", None, {}, user_message)
@@ -365,6 +352,13 @@ def main():
 
     # On-demand YOLO scan results
     roslibpy.Topic(client, "/yolo/scan_result", "std_msgs/String").subscribe(on_scan_result)
+
+    # Cache camera frames for Gemini Vision
+    def on_camera_frame(msg):
+        global latest_camera_b64
+        latest_camera_b64 = msg.get("data", "")
+    roslibpy.Topic(client, "/ascamera/camera_publisher/rgb0/image_compressed",
+                   "sensor_msgs/CompressedImage", throttle_rate=1000).subscribe(on_camera_frame)
 
     # Explorer command publisher
     global _client_ref
